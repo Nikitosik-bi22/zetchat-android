@@ -304,7 +304,10 @@ class MainActivity : ComponentActivity() {
                 val bridge = NativeCaptureBridge(this,
                     canStart = { started && !pickerLaunched && !capturePermissionLaunched },
                     canReply = { !isFinishing && !isDestroyed && checkInstalled && !pageFailed && Site.url(browser.url) != null },
-                    launch = { recordNative.launch(it) },
+                    launch = {
+                        recordNative.launch(it)
+                        NativeCaptureSheet.launchedFrom(this)
+                    },
                     restoredId = savedInstanceState?.getString(NativeCaptureFiles.ID),
                 )
                 nativeCapture = bridge
@@ -477,7 +480,7 @@ class MainActivity : ComponentActivity() {
           const rendered = signature(document);
           if (!rendered) return;
           let busy = false;
-          const editing = () => document.querySelector('dialog[open], [aria-modal="true"]') ||
+          const editing = () => document.querySelector('dialog[open], [aria-modal="true"], [data-zetchat-hold-reload]') ||
             Array.from(document.querySelectorAll('textarea,input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]),[contenteditable="true"]'))
               .some(el => (el.value || (el.isContentEditable && el.textContent) || '').trim());
           window.__zetCheckVersion = async () => {

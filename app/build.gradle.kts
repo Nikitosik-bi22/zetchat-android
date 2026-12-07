@@ -42,8 +42,8 @@ android {
         applicationId = releaseId
         minSdk = 24
         targetSdk = 35
-        versionCode = if (sideBySidePreview) 6 else 5
-        versionName = if (sideBySidePreview) "0.1.5-preview" else "0.1.4"
+        versionCode = if (sideBySidePreview) 7 else 5
+        versionName = if (sideBySidePreview) "0.1.6-preview" else "0.1.4"
         manifestPlaceholders["zetchatAppLabel"] = if (sideBySidePreview) "ZETchat Preview" else "@string/app_name"
     }
     if (signPath != null) {
