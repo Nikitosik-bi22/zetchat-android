@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var browser: WebView
     private lateinit var errorPanel: View
     private var chooser: FileRequest? = null
+    private var nativeCapture: NativeCaptureBridge? = null
     private var pickerLaunched = false
     private var pendingCapture: CaptureRequest? = null
     // Keep the launcher busy after a canceled WebView request until Android returns its result.
@@ -68,7 +69,7 @@ class MainActivity : ComponentActivity() {
     private var previewPrompt: AlertDialog? = null
     private val tick = object : Runnable {
         override fun run() {
-            if (started && !pickerLaunched && !capturePermissionLaunched && checkInstalled && Site.url(browser.url) != null) {
+            if (started && !pickerLaunched && !capturePermissionLaunched && nativeCapture?.busy != true && checkInstalled && Site.url(browser.url) != null) {
                 browser.evaluateJavascript("window.__zetCheckVersion?.()", null)
             }
             if (started) clock.postDelayed(this, 30_000)
@@ -86,6 +87,10 @@ class MainActivity : ComponentActivity() {
                 selectedFiles(result.data, request.multiple) else null
             request.callback.onReceiveValue(files)
         }
+    }
+    @SuppressLint("InvalidFragmentVersionForActivityResult")
+    private val recordNative = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        nativeCapture?.complete(result.resultCode, result.data)
     }
     @SuppressLint("InvalidFragmentVersionForActivityResult")
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -106,7 +111,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleCapture(request: PermissionRequest) {
-        if (capturePermissionLaunched || pickerLaunched || !captureOriginAllowed(request)) {
+        if (capturePermissionLaunched || pickerLaunched || nativeCapture?.busy == true || !captureOriginAllowed(request)) {
             request.deny()
             return
         }
@@ -239,6 +244,7 @@ class MainActivity : ComponentActivity() {
 
             override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
                 denyPendingCapture()
+                nativeCapture?.reset()
                 chooser?.callback?.onReceiveValue(null)
                 chooser = null
                 checkInstalled = false
@@ -271,7 +277,7 @@ class MainActivity : ComponentActivity() {
             }
 
             override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
-                if (pickerLaunched || capturePermissionLaunched || Site.url(view.url) == null || params.mode !in
+                if (pickerLaunched || capturePermissionLaunched || nativeCapture?.busy == true || Site.url(view.url) == null || params.mode !in
                     setOf(FileChooserParams.MODE_OPEN, FileChooserParams.MODE_OPEN_MULTIPLE)) {
                     callback.onReceiveValue(null)
                     return true
@@ -294,6 +300,21 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            if (BuildConfig.APPLICATION_ID == "ru.zetchat.app.preview") {
+                val bridge = NativeCaptureBridge(this,
+                    canStart = { started && !pickerLaunched && !capturePermissionLaunched },
+                    canReply = { !isFinishing && !isDestroyed && checkInstalled && !pageFailed && Site.url(browser.url) != null },
+                    launch = { recordNative.launch(it) },
+                    restoredId = savedInstanceState?.getString(NativeCaptureFiles.ID),
+                )
+                nativeCapture = bridge
+                WebViewCompat.addWebMessageListener(browser, "ZETchatCapture", setOf(Site.origin)) {
+                    _, message, sourceOrigin, isMainFrame, reply ->
+                    if (isMainFrame && Site.trusted(sourceOrigin)) bridge.handle(message.data.orEmpty(), reply)
+                }
+                // Do not announce a native capture capability before the bridge actually exists.
+                browser.settings.userAgentString += " ZETchatNativeCapture/2"
+            }
             WebViewCompat.addWebMessageListener(browser, "ZETchatNative", setOf(Site.origin)) {
                 _, message, sourceOrigin, isMainFrame, reply ->
                 if (!isMainFrame || !Site.trusted(sourceOrigin)) return@addWebMessageListener
@@ -342,6 +363,7 @@ class MainActivity : ComponentActivity() {
         }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                nativeCapture?.reset()
                 if (browser.canGoBack()) browser.goBack() else finish()
             }
         })
@@ -357,6 +379,7 @@ class MainActivity : ComponentActivity() {
     private fun open(url: String) {
         val trusted = Site.url(url) ?: return
         denyPendingCapture()
+        nativeCapture?.reset()
         lastTarget = trusted.toString()
         errorPanel.visibility = View.GONE
         browser.loadUrl(lastTarget, mapOf("Cache-Control" to "no-cache", "Pragma" to "no-cache"))
@@ -365,6 +388,7 @@ class MainActivity : ComponentActivity() {
     private fun showError() {
         pageFailed = true
         denyPendingCapture()
+        nativeCapture?.reset()
         errorPanel.visibility = View.VISIBLE
     }
 
@@ -412,6 +436,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("capturePermissionLaunched", capturePermissionLaunched)
+        nativeCapture?.outstandingId?.let { outState.putString(NativeCaptureFiles.ID, it) }
         browser.saveState(outState)
         super.onSaveInstanceState(outState)
     }
@@ -426,12 +451,15 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         started = false
         denyPendingCapture()
+        nativeCapture?.activityStopped()
         clock.removeCallbacks(tick)
         CookieManager.getInstance().flush()
         super.onStop()
     }
 
     override fun onDestroy() {
+        nativeCapture?.destroy()
+        nativeCapture = null
         denyPendingCapture()
         previewPrompt?.dismiss()
         chooser?.callback?.onReceiveValue(null)

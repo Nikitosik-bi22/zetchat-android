@@ -42,8 +42,8 @@ android {
         applicationId = releaseId
         minSdk = 24
         targetSdk = 35
-        versionCode = 5
-        versionName = if (sideBySidePreview) "0.1.4-preview" else "0.1.4"
+        versionCode = if (sideBySidePreview) 6 else 5
+        versionName = if (sideBySidePreview) "0.1.5-preview" else "0.1.4"
         manifestPlaceholders["zetchatAppLabel"] = if (sideBySidePreview) "ZETchat Preview" else "@string/app_name"
     }
     if (signPath != null) {
@@ -64,6 +64,10 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.10.1")
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("androidx.webkit:webkit:1.13.0")
+    implementation("androidx.camera:camera-camera2:1.4.2")
+    implementation("androidx.camera:camera-lifecycle:1.4.2")
+    implementation("androidx.camera:camera-video:1.4.2")
+    implementation("androidx.camera:camera-view:1.4.2")
     implementation(platform("com.google.firebase:firebase-bom:34.0.0"))
     implementation("com.google.firebase:firebase-messaging")
 }
