@@ -5,8 +5,12 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.graphics.drawable.StateListDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -16,7 +20,6 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
@@ -37,7 +40,6 @@ import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.doOnLayout
 import java.io.File
 
@@ -98,9 +100,7 @@ class NativeVideoCaptureActivity : ComponentActivity() {
             return
         }
 
-        window.statusBarColor = Color.rgb(9, 15, 25)
-        window.navigationBarColor = Color.rgb(9, 15, 25)
-        setContentView(buildUi())
+        NativeCaptureSheet.install(this, buildPanel())
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() = completeCancelled()
         })
@@ -124,44 +124,36 @@ class NativeVideoCaptureActivity : ComponentActivity() {
         }
     }
 
-    private fun buildUi(): View {
-        val container = ScrollView(this).apply {
-            isFillViewport = true
-            setBackgroundColor(Color.rgb(9, 15, 25))
+    private fun buildPanel(): LinearLayout {
+        val configuration = resources.configuration
+        // Landscape uses two columns so the underlying chat still has room above
+        // the sheet. Compact portrait and split-window layouts shrink the viewfinder.
+        val wide = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE &&
+            configuration.screenWidthDp >= 340
+        val previewDp = if (wide) {
+            minOf(216, configuration.screenWidthDp / 3, (configuration.screenHeightDp - 112).coerceAtLeast(72))
+        } else {
+            minOf(216, (configuration.screenHeightDp - 190).coerceAtLeast(72))
         }
-        ViewCompat.setOnApplyWindowInsetsListener(container) { view, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            insets
-        }
-        val stack = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        val panel = LinearLayout(this).apply {
+            orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(px(20), px(20), px(20), px(20))
         }
-        container.addView(stack, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-        ))
-        stack.addView(TextView(this).apply {
+        val title = TextView(this).apply {
             text = string("Видеосообщение", "Video message")
             setTextColor(Color.WHITE)
-            textSize = 23f
+            textSize = 17f
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, px(16))
             ViewCompat.setAccessibilityHeading(this, true)
-        })
+        }
         val square = object : FrameLayout(this) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                val edge = minOf(MeasureSpec.getSize(widthMeasureSpec), px(420))
+                val edge = minOf(MeasureSpec.getSize(widthMeasureSpec), px(previewDp))
                 val size = MeasureSpec.makeMeasureSpec(edge, MeasureSpec.EXACTLY)
                 super.onMeasure(size, size)
             }
         }.apply {
-            background = GradientDrawable().apply {
-                setColor(Color.rgb(17, 26, 42))
-                cornerRadius = px(28).toFloat()
-                setStroke(px(1), Color.rgb(48, 65, 87))
-            }
+            background = rounded(0xFF0A1320.toInt(), 22, 0xFF30445B.toInt())
             clipToOutline = true
         }
         previewView = PreviewView(this).apply {
@@ -173,30 +165,94 @@ class NativeVideoCaptureActivity : ComponentActivity() {
         square.addView(previewView, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
         ))
-        stack.addView(square, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         hint = TextView(this).apply {
             text = string("Открываем камеру…", "Opening camera…")
-            setTextColor(Color.rgb(188, 203, 220))
-            textSize = 15f
+            setTextColor(0xFFCDD7E4.toInt())
+            textSize = 13f
             gravity = Gravity.CENTER
-            setPadding(0, px(14), 0, px(10))
         }
-        stack.addView(hint)
-        recordButton = Button(this).apply {
-            text = string("Начать запись", "Start recording")
-            isEnabled = false
-            minimumHeight = px(48)
-            setOnClickListener {
-                if (recording == null) startRecording() else stopRecording()
-            }
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
         }
-        stack.addView(recordButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        stack.addView(Button(this).apply {
-            text = string("Отмена", "Cancel")
-            minimumHeight = px(48)
-            setOnClickListener { completeCancelled() }
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        return container
+        recordButton = control(string("Записать", "Record")) {
+            if (recording == null) startRecording() else stopRecording()
+        }.apply { isEnabled = false }
+        setActionRecording(false)
+        val cancel = control(string("Отмена", "Cancel")) { completeCancelled() }.apply {
+            background = RippleDrawable(
+                ColorStateList.valueOf(0x24FFFFFF),
+                rounded(Color.TRANSPARENT, 14, 0xFF33435A.toInt()),
+                rounded(Color.WHITE, 14),
+            )
+            setTextColor(0xFFCDD7E4.toInt())
+        }
+        actions.addView(cancel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        actions.addView(recordButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            .apply { marginStart = px(10) })
+        fun LinearLayout.addWide(child: View, topMarginDp: Int = 0) {
+            addView(child, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = px(topMarginDp) })
+        }
+        if (wide) {
+            panel.addView(square, LinearLayout.LayoutParams(px(previewDp), px(previewDp)))
+            panel.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                addWide(title)
+                addWide(hint, 7)
+                addWide(actions, 12)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = px(14)
+            })
+        } else {
+            panel.addWide(title)
+            panel.addWide(square, 8)
+            panel.addWide(hint, 7)
+            panel.addWide(actions, 9)
+        }
+        return panel
+    }
+
+    private fun control(label: String, onClick: () -> Unit) = Button(this).apply {
+        text = label
+        isAllCaps = false
+        textSize = 14f
+        letterSpacing = 0f
+        minimumHeight = px(48)
+        minimumWidth = 0
+        minWidth = 0
+        setPadding(px(8), px(6), px(8), px(6))
+        backgroundTintList = null
+        stateListAnimator = null
+        setOnClickListener { onClick() }
+    }
+
+    private fun rounded(fill: Int, radiusDp: Int, stroke: Int? = null) =
+        GradientDrawable().apply {
+            setColor(fill)
+            cornerRadius = px(radiusDp).toFloat()
+            if (stroke != null) setStroke(px(1), stroke)
+        }
+
+    private fun setActionRecording(active: Boolean) {
+        val ink = 0xFF10202B.toInt()
+        val fill = if (active) 0xFFFB7185.toInt() else NativeCaptureSheet.teal
+        val pressed = RippleDrawable(
+            ColorStateList.valueOf(0x22000000),
+            rounded(fill, 14),
+            rounded(Color.WHITE, 14),
+        )
+        recordButton.background = StateListDrawable().apply {
+            addState(intArrayOf(-android.R.attr.state_enabled), rounded(0xFF26384B.toInt(), 14))
+            addState(intArrayOf(), pressed)
+        }
+        recordButton.setTextColor(ColorStateList(
+            arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+            intArrayOf(0xFFB5C4D3.toInt(), ink),
+        ))
+        recordButton.text = if (active) string("Стоп", "Stop") else string("Записать", "Record")
     }
 
     private fun openCamera() {
@@ -292,7 +348,8 @@ class NativeVideoCaptureActivity : ComponentActivity() {
                         is VideoRecordEvent.Start -> {
                             cameraTimeout.removeCallbacks(onRecorderTimeout)
                             hint.text = string("Запись · 0:00", "Recording · 0:00")
-                            recordButton.text = string("Остановить", "Stop recording")
+                            hint.setTextColor(0xFFFFB4BC.toInt())
+                            setActionRecording(true)
                             recordButton.isEnabled = true
                         }
                         is VideoRecordEvent.Status -> if (!finalizing) {

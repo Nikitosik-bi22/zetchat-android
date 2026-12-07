@@ -17,9 +17,9 @@
             </intent-filter>
         </activity>
         <activity android:name=".NativeAudioCaptureActivity" android:exported="false"
-            android:screenOrientation="portrait" />
+            android:theme="@style/Theme.ZETchat.CaptureSheet" />
         <activity android:name=".NativeVideoCaptureActivity" android:exported="false"
-            android:screenOrientation="portrait" />
+            android:theme="@style/Theme.ZETchat.CaptureSheet" />
         <service android:name=".ZetMessagingService" android:exported="false">
             <intent-filter><action android:name="com.google.firebase.MESSAGING_EVENT"/></intent-filter>
         </service>
