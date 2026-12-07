@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">ZETchat</string>
+    <string name="push_channel_id" translatable="false">zetchat_updates</string>
+    <style name="Theme.ZETchat" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowBackground">#11121A</item>
+        <item name="android:statusBarColor">#11121A</item>
+        <item name="android:navigationBarColor">#11121A</item>
+        <item name="android:colorAccent">#80CBC4</item>
+    </style>
+</resources>
