@@ -28,6 +28,7 @@ import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewCompat
@@ -87,12 +88,13 @@ class MainActivity : ComponentActivity() {
         frame.addView(errorPanel, FrameLayout.LayoutParams(-1, -1))
         setContentView(frame)
         ViewCompat.setOnApplyWindowInsetsListener(frame) { v, insets ->
-            val bars = insets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or
-                    WindowInsetsCompat.Type.ime()
-            )
-            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            insets
+            val handled = WindowInsetsCompat.Type.systemBars() or
+                WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime()
+            val padding = insets.getInsets(handled)
+            v.setPadding(padding.left, padding.top, padding.right, padding.bottom)
+            // Native padding already positions the WebView inside bars and above the keyboard.
+            // Forward a zeroed update to prevent CSS safe-area padding from being added twice.
+            WindowInsetsCompat.Builder(insets).setInsets(handled, Insets.NONE).build()
         }
         ViewCompat.requestApplyInsets(frame)
         browser.settings.apply {
