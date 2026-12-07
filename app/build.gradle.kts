@@ -1,30 +1,61 @@
+import groovy.json.JsonSlurper
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
-if (file("google-services.json").isFile) apply(plugin = "com.google.gms.google-services")
+// This opt-in build can be installed next to the released app. It has no push
+// registration until its distinct application ID has its own Firebase client.
+val sideBySidePreview = providers.gradleProperty("zetchatSideBySidePreview")
+    .map { it == "true" }.orElse(false).get()
+val releaseId = if (sideBySidePreview) "ru.zetchat.app.preview" else "ru.zetchat.app"
+val firebaseConfig = file("google-services.json")
+val previewFirebase = sideBySidePreview && firebaseConfig.isFile && run {
+    val parsed = JsonSlurper().parse(firebaseConfig) as? Map<*, *>
+    val clients = parsed?.get("client") as? List<*>
+    clients?.any { client ->
+        val info = (client as? Map<*, *>)?.get("client_info") as? Map<*, *>
+        val android = info?.get("android_client_info") as? Map<*, *>
+        android?.get("package_name") == releaseId
+    } == true
+}
+if (sideBySidePreview) {
+    check(!file("src/release/google-services.json").exists() && !file("src/debug/google-services.json").exists()) {
+        "For a side-by-side APK, use app/google-services.json with the preview app package only."
+    }
+    check(!providers.gradleProperty("zetchatRequirePreviewFirebase").isPresent || previewFirebase) {
+        "No Firebase Android client for ru.zetchat.app.preview in app/google-services.json."
+    }
+}
+if (previewFirebase || (!sideBySidePreview && firebaseConfig.isFile)) {
+    apply(plugin = "com.google.gms.google-services")
+}
 
-val signPath = providers.environmentVariable("ZETCHAT_KEYSTORE").orNull
+// Independent keystores prevent accidental release signing across application IDs.
+val signingPrefix = if (sideBySidePreview) "ZETCHAT_PREVIEW_" else "ZETCHAT_"
+val signPath = providers.environmentVariable(signingPrefix + "KEYSTORE").orNull
 android {
     namespace = "ru.zetchat.app"
     compileSdk = 36
     buildToolsVersion = "36.0.0"
     defaultConfig {
-        applicationId = "ru.zetchat.app"
+        applicationId = releaseId
         minSdk = 24
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.1.3"
+        versionCode = 5
+        versionName = if (sideBySidePreview) "0.1.4-preview" else "0.1.4"
+        manifestPlaceholders["zetchatAppLabel"] = if (sideBySidePreview) "ZETchat Preview" else "@string/app_name"
     }
     if (signPath != null) {
         signingConfigs.create("distribution") {
             storeFile = file(signPath)
-            storePassword = providers.environmentVariable("ZETCHAT_KEYSTORE_PASSWORD").get()
-            keyAlias = providers.environmentVariable("ZETCHAT_KEY_ALIAS").orElse("zetchat").get()
-            keyPassword = providers.environmentVariable("ZETCHAT_KEY_PASSWORD").get()
+            storePassword = providers.environmentVariable(signingPrefix + "KEYSTORE_PASSWORD").get()
+            keyAlias = providers.environmentVariable(signingPrefix + "KEY_ALIAS").orElse(if (sideBySidePreview) "zetchat-preview" else "zetchat").get()
+            keyPassword = providers.environmentVariable(signingPrefix + "KEY_PASSWORD").get()
         }
         buildTypes.getByName("release") { signingConfig = signingConfigs.getByName("distribution") }
     }
+    buildFeatures { buildConfig = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
 }
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }

@@ -1,6 +1,7 @@
 package ru.zetchat.app
 
 import android.Manifest
+import android.app.Activity
 import android.app.AlertDialog
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
@@ -12,9 +13,11 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.view.Gravity
 import android.view.View
 import android.webkit.CookieManager
+import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -39,9 +42,24 @@ import com.google.firebase.messaging.FirebaseMessaging
 import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
+    private data class FileRequest(
+        val callback: ValueCallback<Array<Uri>>,
+        val multiple: Boolean,
+    )
+
+    private data class CaptureRequest(
+        val request: PermissionRequest,
+        val resources: Array<String>,
+        val permissions: Set<String>,
+    )
+
     private lateinit var browser: WebView
     private lateinit var errorPanel: View
-    private var chooser: ValueCallback<Array<Uri>>? = null
+    private var chooser: FileRequest? = null
+    private var pickerLaunched = false
+    private var pendingCapture: CaptureRequest? = null
+    // Keep the launcher busy after a canceled WebView request until Android returns its result.
+    private var capturePermissionLaunched = false
     private var lastTarget = Site.home
     private val clock = Handler(Looper.getMainLooper())
     private var started = false
@@ -50,22 +68,115 @@ class MainActivity : ComponentActivity() {
     private var previewPrompt: AlertDialog? = null
     private val tick = object : Runnable {
         override fun run() {
-            if (started && checkInstalled && Site.url(browser.url) != null) {
+            if (started && !pickerLaunched && !capturePermissionLaunched && checkInstalled && Site.url(browser.url) != null) {
                 browser.evaluateJavascript("window.__zetCheckVersion?.()", null)
             }
             if (started) clock.postDelayed(this, 30_000)
         }
     }
 
+    // The registry belongs to ComponentActivity; there is no Fragment or FragmentActivity.
+    @SuppressLint("InvalidFragmentVersionForActivityResult")
     private val pickFiles = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        chooser?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data))
+        val request = chooser
         chooser = null
+        pickerLaunched = false
+        if (request != null) {
+            val files = if (Site.url(browser.url) != null && result.resultCode == Activity.RESULT_OK)
+                selectedFiles(result.data, request.multiple) else null
+            request.callback.onReceiveValue(files)
+        }
     }
+    @SuppressLint("InvalidFragmentVersionForActivityResult")
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    @SuppressLint("InvalidFragmentVersionForActivityResult")
+    private val askCapture = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        capturePermissionLaunched = false
+        val capture = pendingCapture ?: return@registerForActivityResult
+        pendingCapture = null
+        resolveCapture(capture)
+    }
+
+    private fun captureOriginAllowed(request: PermissionRequest): Boolean {
+        val origin = request.origin
+        return started && !isFinishing && !isDestroyed && !pageFailed &&
+            Site.trusted(origin) && (origin.encodedPath.isNullOrEmpty() || origin.encodedPath == "/") &&
+            origin.encodedQuery == null && origin.encodedFragment == null &&
+            Site.url(browser.url) != null
+    }
+
+    private fun handleCapture(request: PermissionRequest) {
+        if (capturePermissionLaunched || pickerLaunched || !captureOriginAllowed(request)) {
+            request.deny()
+            return
+        }
+        val resources = request.resources.distinct().toTypedArray()
+        if (resources.isEmpty() || resources.any { it !in supportedCaptureResources }) {
+            request.deny()
+            return
+        }
+        val permissions = resources.mapTo(mutableSetOf()) {
+            if (it == PermissionRequest.RESOURCE_AUDIO_CAPTURE) Manifest.permission.RECORD_AUDIO
+            else Manifest.permission.CAMERA
+        }
+        val capture = CaptureRequest(request, resources, permissions)
+        val missing = permissions.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isEmpty()) {
+            resolveCapture(capture)
+            return
+        }
+        pendingCapture = capture
+        capturePermissionLaunched = true
+        try {
+            askCapture.launch(missing.toTypedArray())
+        } catch (_: IllegalStateException) {
+            capturePermissionLaunched = false
+            denyPendingCapture()
+        }
+    }
+
+    private fun resolveCapture(capture: CaptureRequest) {
+        if (captureOriginAllowed(capture.request) &&
+            capture.permissions.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) {
+            capture.request.grant(capture.resources)
+        } else capture.request.deny()
+    }
+
+    private fun denyPendingCapture() {
+        val previous = pendingCapture
+        pendingCapture = null
+        previous?.request?.deny()
+    }
+
+    private val supportedCaptureResources = setOf(
+        PermissionRequest.RESOURCE_AUDIO_CAPTURE,
+        PermissionRequest.RESOURCE_VIDEO_CAPTURE,
+    )
+
+    private fun selectedFiles(data: Intent?, multiple: Boolean): Array<Uri>? {
+        if (data == null) return null
+        // Android pickers may use ClipData even if only one file was selected in multiple mode.
+        val limit = if (multiple) 10 else 1
+        val selected = LinkedHashSet<Uri>()
+        fun add(uri: Uri?) {
+            if (uri == null || uri.scheme != "content" || uri.authority.isNullOrEmpty()) return
+            if (checkUriPermission(uri, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                == PackageManager.PERMISSION_GRANTED) selected.add(uri)
+        }
+        data.clipData?.let { clip ->
+            for (i in 0 until minOf(clip.itemCount, 64)) {
+                add(clip.getItemAt(i).uri)
+                if (selected.size == limit) break
+            }
+        }
+        if (selected.size < limit) add(data.data)
+        return selected.toTypedArray().takeIf { it.isNotEmpty() }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        capturePermissionLaunched = savedInstanceState?.getBoolean("capturePermissionLaunched") == true
         ZetNotifications.channel(this)
         val frame = FrameLayout(this)
         browser = WebView(this)
@@ -101,7 +212,8 @@ class MainActivity : ComponentActivity() {
         ViewCompat.requestApplyInsets(frame)
         browser.settings.apply {
             javaScriptEnabled = true
-            userAgentString = userAgentString + " ZETchatNativePreview/1"
+            userAgentString += " ZETchatNativePreview/1 ZETchatFileChooser/2 ZETchatMediaCapture/1" +
+                " ZETchatAndroidVersion/${BuildConfig.VERSION_NAME}"
             domStorageEnabled = true
             cacheMode = WebSettings.LOAD_NO_CACHE
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
@@ -126,6 +238,9 @@ class MainActivity : ComponentActivity() {
             }
 
             override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                denyPendingCapture()
+                chooser?.callback?.onReceiveValue(null)
+                chooser = null
                 checkInstalled = false
                 pageFailed = false
                 if (Site.url(url) != null) lastTarget = url
@@ -147,15 +262,33 @@ class MainActivity : ComponentActivity() {
             }
         }
         browser.webChromeClient = object : WebChromeClient() {
+            override fun onPermissionRequest(request: PermissionRequest) {
+                handleCapture(request)
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                if (pendingCapture?.request === request) pendingCapture = null
+            }
+
             override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
-                chooser?.onReceiveValue(null)
-                chooser = callback
+                if (pickerLaunched || capturePermissionLaunched || Site.url(view.url) == null || params.mode !in
+                    setOf(FileChooserParams.MODE_OPEN, FileChooserParams.MODE_OPEN_MULTIPLE)) {
+                    callback.onReceiveValue(null)
+                    return true
+                }
+                chooser = FileRequest(callback, params.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
+                pickerLaunched = true
                 return try {
-                    pickFiles.launch(params.createIntent())
+                    pickFiles.launch(params.createIntent().apply {
+                        action = Intent.ACTION_OPEN_DOCUMENT
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    })
                     true
                 } catch (_: ActivityNotFoundException) {
-                    chooser?.onReceiveValue(null)
+                    chooser?.callback?.onReceiveValue(null)
                     chooser = null
+                    pickerLaunched = false
                     true
                 }
             }
@@ -223,6 +356,7 @@ class MainActivity : ComponentActivity() {
 
     private fun open(url: String) {
         val trusted = Site.url(url) ?: return
+        denyPendingCapture()
         lastTarget = trusted.toString()
         errorPanel.visibility = View.GONE
         browser.loadUrl(lastTarget, mapOf("Cache-Control" to "no-cache", "Pragma" to "no-cache"))
@@ -230,6 +364,7 @@ class MainActivity : ComponentActivity() {
 
     private fun showError() {
         pageFailed = true
+        denyPendingCapture()
         errorPanel.visibility = View.VISIBLE
     }
 
@@ -276,6 +411,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("capturePermissionLaunched", capturePermissionLaunched)
         browser.saveState(outState)
         super.onSaveInstanceState(outState)
     }
@@ -289,14 +425,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         started = false
+        denyPendingCapture()
         clock.removeCallbacks(tick)
         CookieManager.getInstance().flush()
         super.onStop()
     }
 
     override fun onDestroy() {
+        denyPendingCapture()
         previewPrompt?.dismiss()
-        chooser?.onReceiveValue(null)
+        chooser?.callback?.onReceiveValue(null)
         chooser = null
         browser.destroy()
         super.onDestroy()
@@ -311,19 +449,17 @@ class MainActivity : ComponentActivity() {
           const rendered = signature(document);
           if (!rendered) return;
           let busy = false;
+          const editing = () => document.querySelector('dialog[open], [aria-modal="true"]') ||
+            Array.from(document.querySelectorAll('textarea,input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]),[contenteditable="true"]'))
+              .some(el => (el.value || (el.isContentEditable && el.textContent) || '').trim());
           window.__zetCheckVersion = async () => {
-            if (busy || document.visibilityState === 'hidden') return;
-            if (document.querySelector('[role="dialog"], [contenteditable="true"], input[type="file"]') &&
-                Array.from(document.querySelectorAll('input[type="file"]')).some(el => el.files?.length)) return;
-            if (document.querySelector('[aria-modal="true"]') ||
-                Array.from(document.querySelectorAll('textarea,input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]),[contenteditable="true"]'))
-                .some(el => (el.value || (el.isContentEditable && el.textContent) || '').trim())) return;
+            if (busy || document.visibilityState === 'hidden' || editing()) return;
             busy = true;
             try {
               const res = await fetch('/?__zet_version_check=' + Date.now(), {cache: 'no-store', credentials: 'same-origin'});
               if (!res.ok) return;
               const latest = signature(new DOMParser().parseFromString(await res.text(),'text/html'));
-              if (latest && latest !== rendered) location.reload();
+              if (latest && latest !== rendered && document.visibilityState !== 'hidden' && !editing()) location.reload();
             } catch (_) {} finally { busy = false; }
           };
         })();
