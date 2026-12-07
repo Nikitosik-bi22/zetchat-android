@@ -1,6 +1,7 @@
 package ru.zetchat.app
 
 import android.Manifest
+import android.app.AlertDialog
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -46,6 +47,7 @@ class MainActivity : ComponentActivity() {
     private var started = false
     private var checkInstalled = false
     private var pageFailed = false
+    private var previewPrompt: AlertDialog? = null
     private val tick = object : Runnable {
         override fun run() {
             if (started && checkInstalled && Site.url(browser.url) != null) {
@@ -99,6 +101,7 @@ class MainActivity : ComponentActivity() {
         ViewCompat.requestApplyInsets(frame)
         browser.settings.apply {
             javaScriptEnabled = true
+            userAgentString = userAgentString + " ZETchatNativePreview/1"
             domStorageEnabled = true
             cacheMode = WebSettings.LOAD_NO_CACHE
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
@@ -161,8 +164,42 @@ class MainActivity : ComponentActivity() {
             WebViewCompat.addWebMessageListener(browser, "ZETchatNative", setOf(Site.origin)) {
                 _, message, sourceOrigin, isMainFrame, reply ->
                 if (!isMainFrame || !Site.trusted(sourceOrigin)) return@addWebMessageListener
-                val type = runCatching { JSONObject(message.data.orEmpty()).optString("type") }.getOrNull()
-                if (type != "getPushToken" || FirebaseApp.getApps(this).isEmpty()) return@addWebMessageListener
+                val raw = message.data.orEmpty()
+                if (raw.length > 2000) return@addWebMessageListener
+                val data = runCatching { JSONObject(raw) }.getOrNull() ?: return@addWebMessageListener
+                when (data.optString("type")) {
+                    "setPushAccount" -> {
+                        PushPreview.setAccount(this, data.optString("ownerId"))
+                        return@addWebMessageListener
+                    }
+                    "clearPushChats" -> {
+                        previewPrompt?.dismiss()
+                        PushPreview.clearAccount(this, data.optString("ownerId").takeIf(String::isNotBlank))
+                        return@addWebMessageListener
+                    }
+                    "showPushPreviewSettings" -> {
+                        if (started) previewSettings()
+                        return@addWebMessageListener
+                    }
+                    "rememberPushChat" -> {
+                        if (!started || Site.url(browser.url) == null) return@addWebMessageListener
+                        val account = data.optString("ownerId")
+                        val chat = data.optString("chatId")
+                        val key = data.optString("key")
+                        val peerId = data.optString("peerId")
+                        val avatar = data.optString("avatarUrl")
+                        if (!PushPreview.isId(account) || !PushPreview.isId(chat) || key.length != 43 || account == chat)
+                            return@addWebMessageListener
+                        if (!PushPreview.asked(this)) {
+                            previewSettings { enable ->
+                                if (enable) PushPreview.remember(this, account, chat, key, peerId, avatar)
+                            }
+                        } else PushPreview.remember(this, account, chat, key, peerId, avatar)
+                        return@addWebMessageListener
+                    }
+                    "getPushToken" -> if (FirebaseApp.getApps(this).isEmpty()) return@addWebMessageListener
+                    else -> return@addWebMessageListener
+                }
                 FirebaseMessaging.getInstance().token.addOnSuccessListener(this) { token ->
                     if (Site.url(browser.url) != null) runCatching {
                         reply.postMessage(JSONObject().put("type", "pushToken").put("token", token).toString())
@@ -194,6 +231,31 @@ class MainActivity : ComponentActivity() {
     private fun showError() {
         pageFailed = true
         errorPanel.visibility = View.VISIBLE
+    }
+
+    private fun previewSettings(after: (Boolean) -> Unit = {}) {
+        val selectedOwner = PushPreview.owner(this)
+        if (!PushPreview.isId(selectedOwner) || previewPrompt?.isShowing == true || isFinishing) return
+        previewPrompt = AlertDialog.Builder(this)
+            .setTitle("Предпросмотр уведомлений")
+            .setMessage("Показывать аватар и начало сообщения в пушах? Текст расшифровывается на телефоне. Когда телефон заблокирован, показывается обычное уведомление. Открой чат один раз, чтобы подготовить предпросмотр.")
+            .setPositiveButton("Включить") { _, _ ->
+                if (PushPreview.owner(this) == selectedOwner) {
+                    PushPreview.setEnabled(this, true)
+                    after(true)
+                }
+            }
+            .setNegativeButton("Не показывать") { _, _ ->
+                if (PushPreview.owner(this) == selectedOwner) {
+                    PushPreview.setEnabled(this, false)
+                    after(false)
+                }
+            }
+            .setCancelable(false)
+            .create().also { dialog ->
+                dialog.setOnDismissListener { previewPrompt = null }
+                dialog.show()
+            }
     }
 
     private fun requestNotificationPermission() {
@@ -233,6 +295,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        previewPrompt?.dismiss()
         chooser?.onReceiveValue(null)
         chooser = null
         browser.destroy()
